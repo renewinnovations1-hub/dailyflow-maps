@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Mirror BRouter rd5 routing segments (5x5 degree tiles, whole world) into the brouter-latest release."""
-import argparse, hashlib, json, os, re, subprocess, urllib.request
+import argparse, hashlib, json, os, re, subprocess, sys, urllib.request
+sys.path.insert(0, os.path.dirname(__file__)); import ghup
 BASE = "https://brouter.de/brouter/segments4/"
 
 def main():
@@ -17,7 +18,7 @@ def main():
             continue
         subprocess.run(["curl", "-sfL", "--retry", "5", "-o", n, BASE + n], check=True)
         h = hashlib.sha256(open(n, "rb").read()).hexdigest()
-        subprocess.run(["gh", "release", "upload", "brouter-latest", n, "--clobber"], check=True)
+        ghup.upload("brouter-latest", n)
         rows.append({"tile": n[:-4], "file": n, "bytes": os.path.getsize(n), "sha256": h})
         os.remove(n)
     json.dump(rows, open(f"out/brouter-{args.shard}.json", "w"), indent=1)
