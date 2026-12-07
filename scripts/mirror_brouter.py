@@ -9,7 +9,7 @@ def main():
     a.add_argument("--shards", type=int, required=True)
     args = a.parse_args()
     os.makedirs("out", exist_ok=True)
-    html = urllib.request.urlopen(BASE, timeout=120).read().decode()
+    html = urllib.request.urlopen(urllib.request.Request(BASE, headers={"User-Agent": "dailyflow-maps (github.com/renewinnovations1-hub/dailyflow-maps)"}), timeout=120).read().decode()
     names = sorted(set(re.findall(r'href="([EW]\d+_[NS]\d+\.rd5)"', html)))
     rows = []
     for i, n in enumerate(names):
