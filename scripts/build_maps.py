@@ -6,16 +6,29 @@ import argparse, datetime, hashlib, json, math, os, subprocess, urllib.request
 GEOFABRIK = "https://download.geofabrik.de/index-v1.json"
 LIMIT = 1_900_000_000  # GitHub release asset limit is 2 GiB
 
+UA = {"User-Agent": "dailyflow-maps (github.com/renewinnovations1-hub/dailyflow-maps)"}
+
+def get(url, timeout=120, **hdr):
+    # Protomaps' CDN answers 403 to Python's default User-Agent, so always send our own.
+    return urllib.request.urlopen(urllib.request.Request(url, headers={**UA, **hdr}), timeout=timeout)
+
 def latest_build():
+    # Newest complete build from Protomaps' own list, then a ranged probe as a fallback.
+    try:
+        keys = sorted(b["key"] for b in json.load(get("https://build-metadata.protomaps.dev/builds.json")))
+        if keys:
+            return "https://build.protomaps.com/" + keys[-1]
+    except Exception as e:
+        print("builds.json failed:", e)
     d = datetime.date.today()
     for i in range(14):
         day = (d - datetime.timedelta(days=i)).strftime("%Y%m%d")
         url = f"https://build.protomaps.com/{day}.pmtiles"
         try:
-            urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=30)
+            get(url, 30, Range="bytes=0-15")
             return url
-        except Exception:
-            pass
+        except Exception as e:
+            print(url, e)
     raise SystemExit("no Protomaps build found in the last 14 days")
 
 def sha256(p):
@@ -46,7 +59,7 @@ def main():
     a.add_argument("--maxzoom", type=int, default=14)
     args = a.parse_args()
     os.makedirs("out", exist_ok=True)
-    index = json.load(urllib.request.urlopen(GEOFABRIK, timeout=120))["features"]
+    index = json.load(get(GEOFABRIK))["features"]
     parents = {f["properties"].get("parent") for f in index}
     leaves = sorted([f for f in index if f["properties"]["id"] not in parents], key=lambda f: f["properties"]["id"])
     mine = [f for i, f in enumerate(leaves) if i % args.shards == args.shard]
