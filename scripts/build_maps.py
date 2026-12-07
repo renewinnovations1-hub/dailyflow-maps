@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Cut one PMTiles file per region (countries, and states/provinces where Geofabrik splits them)
 from the latest Protomaps world build, and upload each to the maps-latest release."""
-import argparse, datetime, hashlib, json, math, os, subprocess, urllib.request
+import argparse, datetime, hashlib, json, math, os, subprocess, sys, urllib.request
+sys.path.insert(0, os.path.dirname(__file__)); import ghup
 
 GEOFABRIK = "https://download.geofabrik.de/index-v1.json"
 LIMIT = 1_900_000_000  # GitHub release asset limit is 2 GiB
@@ -74,7 +75,7 @@ def main():
             subprocess.run(["pmtiles", "extract", src, out, "--region=region.geojson", f"--maxzoom={z}"], check=True)
             if os.path.getsize(out) < LIMIT:
                 break
-        subprocess.run(["gh", "release", "upload", "maps-latest", out, "--clobber"], check=True)
+        ghup.upload("maps-latest", out)
         rows.append({"id": rid, "name": p.get("name", rid), "parent": p.get("parent"),
                      "maxzoom": z, "bytes": os.path.getsize(out), "sha256": sha256(out),
                      "file": out, "brouter": brouter_tiles(f["geometry"]),
