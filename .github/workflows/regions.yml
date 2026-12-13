@@ -1,13 +1,27 @@
 name: Build world regions
 on:
   workflow_dispatch:
+    inputs:
+      routing_only:
+        description: "Only mirror routing tiles and republish regions.json (keep the current map files)"
+        type: boolean
+        default: false
+      skip_composites:
+        description: "Leave out the combined extracts that repeat other regions (US Midwest, DACH, Alps, ...). Changes the region list - owner's call."
+        type: boolean
+        default: false
   schedule:
     - cron: "0 6 3 * *"   # monthly, 3rd at 06:00 UTC
 permissions:
   contents: write
+concurrency: { group: build-world-regions, cancel-in-progress: false }
 env:
   SHARDS: 20
   MAXZOOM: 14
+  # Routing tiles are spread over releases brouter-s0..s3 (GitHub caps a release at 1,000 assets; the world has
+  # ~1,150 tiles). Changing this moves tiles between releases: also change the brouter matrix below to 0..N-1.
+  BROUTER_SHARDS: 4
+  SKIP_COMPOSITES: ${{ inputs.skip_composites && 'true' || 'false' }}
 jobs:
   prepare:
     runs-on: ubuntu-latest
@@ -17,15 +31,18 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gh release view maps-latest    || gh release create maps-latest    -t "Map regions"     -n "PMTiles per region"
-          gh release view brouter-latest || gh release create brouter-latest -t "Routing segments" -n "BRouter rd5 mirror"
+          for i in $(seq 0 $((BROUTER_SHARDS - 1))); do
+            gh release view brouter-s$i >/dev/null 2>&1 || gh release create brouter-s$i -t "Routing segments, shard $i of $BROUTER_SHARDS" -n "BRouter rd5 mirror (tiles whose name hashes to shard $i; see scripts/brouter_shards.py)"
+          done
   maps:
     needs: prepare
+    if: ${{ !inputs.routing_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 6
-      matrix: { shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19] }
+      matrix: { shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] }
     steps:
       - uses: actions/checkout@v4
       - name: Install pmtiles CLI (pinned, plain download, no API call)
@@ -44,14 +61,14 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 2
-      matrix: { shard: [0,1,2,3] }
+      matrix: { shard: [0, 1, 2, 3] }   # must be 0..BROUTER_SHARDS-1
     steps:
       - uses: actions/checkout@v4
       - name: Mirror routing segments
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: python3 scripts/mirror_brouter.py --shard ${{ matrix.shard }} --shards 4
+        run: python3 scripts/mirror_brouter.py --shard ${{ matrix.shard }} --shards $BROUTER_SHARDS
       - uses: actions/upload-artifact@v4
-        with: { name: "brouter-${{ matrix.shard }}", path: "out/brouter-*.json" }
+        with: { name: "brouter-${{ matrix.shard }}", path: "out/*.json" }
   catalogue:
     needs: [maps, brouter]
     if: always()
@@ -60,8 +77,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: parts, merge-multiple: true }
+      - name: Build and check regions.json (fails, publishing nothing, if any region would lose routing tiles)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: python3 scripts/make_catalogue.py parts regions.json --shards $BROUTER_SHARDS --expect-maps-shards $SHARDS --verify-releases ${{ inputs.routing_only && '--reuse-live-regions' || '' }} ${{ inputs.skip_composites && '--skip-composites' || '' }}
       - name: Publish regions.json
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          python3 scripts/make_catalogue.py parts regions.json
-          gh release upload maps-latest regions.json --clobber
+        run: gh release upload maps-latest regions.json --clobber
