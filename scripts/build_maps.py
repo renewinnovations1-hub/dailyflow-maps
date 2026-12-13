@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Cut one PMTiles file per region (countries, and states/provinces where Geofabrik splits them)
 from the latest Protomaps world build, and upload each to the maps-latest release."""
-import argparse, datetime, hashlib, json, math, os, subprocess, sys, urllib.request
-sys.path.insert(0, os.path.dirname(__file__)); import ghup
+import argparse, datetime, hashlib, json, os, subprocess, sys, urllib.request
+sys.path.insert(0, os.path.dirname(__file__)); import ghup, brouter_shards as bs, sizes
 
 GEOFABRIK = "https://download.geofabrik.de/index-v1.json"
 LIMIT = 1_900_000_000  # GitHub release asset limit is 2 GiB
@@ -40,18 +40,8 @@ def sha256(p):
     return h.hexdigest()
 
 def brouter_tiles(geom):
-    xs, ys = [], []
-    def walk(c):
-        if isinstance(c[0], (int, float)):
-            xs.append(c[0]); ys.append(c[1])
-        else:
-            for x in c: walk(x)
-    walk(geom["coordinates"])
-    out = []
-    for lon in range(int(math.floor(min(xs) / 5) * 5), int(math.ceil(max(xs) / 5) * 5), 5):
-        for lat in range(int(math.floor(min(ys) / 5) * 5), int(math.ceil(max(ys) / 5) * 5), 5):
-            out.append(f"{'W' if lon < 0 else 'E'}{abs(lon)}_{'S' if lat < 0 else 'N'}{abs(lat)}")
-    return out
+    """5x5 degree BRouter tiles touched by the region, from one bbox per polygon (see brouter_shards.bboxes_of)."""
+    return bs.tiles_for_bboxes(bs.bboxes_of(geom))
 
 def main():
     a = argparse.ArgumentParser()
@@ -63,6 +53,8 @@ def main():
     index = json.load(get(GEOFABRIK))["features"]
     parents = {f["properties"].get("parent") for f in index}
     leaves = sorted([f for f in index if f["properties"]["id"] not in parents], key=lambda f: f["properties"]["id"])
+    if os.environ.get("SKIP_COMPOSITES") == "true":   # owner's choice: don't build the combined extracts (scripts/sizes.py)
+        leaves = [f for f in leaves if f["properties"]["id"].replace("/", "-") not in sizes.COMPOSITES]
     mine = [f for i, f in enumerate(leaves) if i % args.shards == args.shard]
     src = latest_build()
     rows = []
@@ -75,10 +67,11 @@ def main():
             subprocess.run(["pmtiles", "extract", src, out, "--region=region.geojson", f"--maxzoom={z}"], check=True)
             if os.path.getsize(out) < LIMIT:
                 break
-        ghup.upload("maps-latest", out)
+        digest = sha256(out)
+        ghup.upload("maps-latest", out, digest)
         rows.append({"id": rid, "name": p.get("name", rid), "parent": p.get("parent"),
-                     "maxzoom": z, "bytes": os.path.getsize(out), "sha256": sha256(out),
-                     "file": out, "brouter": brouter_tiles(f["geometry"]),
+                     "maxzoom": z, "bytes": os.path.getsize(out), "sha256": digest,
+                     "file": out, "brouter": brouter_tiles(f["geometry"]), "bboxes": bs.bboxes_of(f["geometry"]),
                      "built": datetime.date.today().isoformat(), "source": src})
         os.remove(out)
         print("done", rid, rows[-1]["bytes"])
